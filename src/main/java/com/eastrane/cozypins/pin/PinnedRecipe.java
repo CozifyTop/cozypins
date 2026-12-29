@@ -1,7 +1,9 @@
 package com.eastrane.cozypins.pin;
 
+import net.minecraft.core.Registry;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -12,12 +14,16 @@ public class PinnedRecipe {
     public String categoryUid;
     public int x;
     public int y;
+    /** Per-pin zoom (scroll over the card), 1.0 = native size. */
+    public float scale = 1.0f;
     public final List<Slot> inputs = new ArrayList<>();
     public final List<Slot> outputs = new ArrayList<>();
 
     /** One captured JEI slot: the stack plus its position relative to its group. */
     public static class Slot {
         public ItemStack stack;
+        /** Non-null for fluid slots (stack is null then): the fluid and its amount. */
+        public FluidStack fluid;
         public int x;
         public int y;
         /** Full tooltip JEI assembled for this slot at capture time (item
@@ -29,6 +35,23 @@ public class PinnedRecipe {
             this.stack = stack;
             this.x = x;
             this.y = y;
+        }
+
+        public Slot(FluidStack fluid, int x, int y) {
+            this.fluid = fluid;
+            this.x = x;
+            this.y = y;
+        }
+
+        public boolean isFluid() {
+            return fluid != null;
+        }
+
+        public String key(boolean withCount) {
+            if (isFluid()) {
+                return "fluid:" + Registry.FLUID.getKey(fluid.getFluid()) + "x" + fluid.getAmount();
+            }
+            return stack.getItem().toString() + (withCount ? "x" + stack.getCount() : "");
         }
     }
 
@@ -44,9 +67,9 @@ public class PinnedRecipe {
     public String signature() {
         StringBuilder sb = new StringBuilder();
         sb.append(title).append('|');
-        for (Slot s : inputs) sb.append(s.stack.getItem()).append("@").append(s.x).append(',').append(s.y).append(';');
+        for (Slot s : inputs) sb.append(s.key(false)).append("@").append(s.x).append(',').append(s.y).append(';');
         sb.append('|');
-        for (Slot s : outputs) sb.append(s.stack.getItem()).append('x').append(s.stack.getCount()).append("@").append(s.x).append(',').append(s.y).append(';');
+        for (Slot s : outputs) sb.append(s.key(true)).append("@").append(s.x).append(',').append(s.y).append(';');
         return sb.toString();
     }
 

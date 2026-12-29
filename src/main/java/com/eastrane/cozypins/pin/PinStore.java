@@ -10,6 +10,9 @@ import net.minecraft.core.Registry;
 import net.minecraft.nbt.TagParser;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fml.loading.FMLPaths;
 
 import java.io.IOException;
@@ -53,6 +56,9 @@ public final class PinStore {
                 if (o.has("category") && !o.get("category").isJsonNull()) {
                     pin.categoryUid = o.get("category").getAsString();
                 }
+                if (o.has("scale") && !o.get("scale").isJsonNull()) {
+                    pin.scale = Math.max(0.4f, Math.min(3.0f, o.get("scale").getAsFloat()));
+                }
                 readSlots(o, "inputs", pin.inputs);
                 readSlots(o, "outputs", pin.outputs);
                 PINS.add(pin);
@@ -71,6 +77,7 @@ public final class PinStore {
                 o.addProperty("x", pin.x);
                 o.addProperty("y", pin.y);
                 if (pin.categoryUid != null) o.addProperty("category", pin.categoryUid);
+                if (Math.abs(pin.scale - 1.0f) > 0.001f) o.addProperty("scale", Math.round(pin.scale * 100f) / 100f);
                 o.add("inputs", writeSlots(pin.inputs));
                 o.add("outputs", writeSlots(pin.outputs));
                 arr.add(o);
@@ -88,6 +95,24 @@ public final class PinStore {
         int i = 0;
         for (JsonElement el : o.getAsJsonArray(key)) {
             JsonObject s = el.getAsJsonObject();
+            if (s.has("fluid") && s.get("fluid").isJsonObject()) {
+                JsonObject fo = s.getAsJsonObject("fluid");
+                try {
+                    ResourceLocation frl = new ResourceLocation(fo.get("id").getAsString());
+                    Fluid fluid = Registry.FLUID.get(frl);
+                    if (fluid != null) {
+                        int amount = fo.has("amount") ? Math.max(1, fo.get("amount").getAsInt()) : 1000;
+                        int sx = s.has("x") ? s.get("x").getAsInt() : (i % 3) * 18;
+                        int sy = s.has("y") ? s.get("y").getAsInt() : (i / 3) * 18;
+                        PinnedRecipe.Slot slot = new PinnedRecipe.Slot(new FluidStack(fluid, amount), sx, sy);
+                        readTooltip(s, slot);
+                        out.add(slot);
+                    }
+                } catch (Exception ignored) {
+                }
+                i++;
+                continue;
+            }
             String id = s.get("id").getAsString();
             net.minecraft.resources.ResourceLocation rl;
             try {
@@ -113,19 +138,23 @@ public final class PinStore {
             int sx = s.has("x") ? s.get("x").getAsInt() : (i % 3) * 18;
             int sy = s.has("y") ? s.get("y").getAsInt() : (i / 3) * 18;
             PinnedRecipe.Slot slot = new PinnedRecipe.Slot(stack, sx, sy);
-            if (s.has("tooltip") && s.get("tooltip").isJsonArray()) {
-                List<net.minecraft.network.chat.Component> lines = new ArrayList<>();
-                for (JsonElement lineEl : s.getAsJsonArray("tooltip")) {
-                    try {
-                        var comp = net.minecraft.network.chat.Component.Serializer.fromJson(lineEl);
-                        if (comp != null) lines.add(comp);
-                    } catch (Exception ignored) {
-                    }
-                }
-                if (!lines.isEmpty()) slot.tooltip = lines;
-            }
+            readTooltip(s, slot);
             out.add(slot);
             i++;
+        }
+    }
+
+    private static void readTooltip(JsonObject s, PinnedRecipe.Slot slot) {
+        if (s.has("tooltip") && s.get("tooltip").isJsonArray()) {
+            List<net.minecraft.network.chat.Component> lines = new ArrayList<>();
+            for (JsonElement lineEl : s.getAsJsonArray("tooltip")) {
+                try {
+                    var comp = net.minecraft.network.chat.Component.Serializer.fromJson(lineEl);
+                    if (comp != null) lines.add(comp);
+                } catch (Exception ignored) {
+                }
+            }
+            if (!lines.isEmpty()) slot.tooltip = lines;
         }
     }
 
@@ -133,9 +162,16 @@ public final class PinStore {
         JsonArray arr = new JsonArray();
         for (PinnedRecipe.Slot slot : slots) {
             JsonObject o = new JsonObject();
-            o.addProperty("id", Registry.ITEM.getKey(slot.stack.getItem()).toString());
-            o.addProperty("count", slot.stack.getCount());
-            o.addProperty("tag", slot.stack.hasTag() ? slot.stack.getTag().toString() : null);
+            if (slot.isFluid()) {
+                JsonObject fo = new JsonObject();
+                fo.addProperty("id", Registry.FLUID.getKey(slot.fluid.getFluid()).toString());
+                fo.addProperty("amount", slot.fluid.getAmount());
+                o.add("fluid", fo);
+            } else {
+                o.addProperty("id", Registry.ITEM.getKey(slot.stack.getItem()).toString());
+                o.addProperty("count", slot.stack.getCount());
+                o.addProperty("tag", slot.stack.hasTag() ? slot.stack.getTag().toString() : null);
+            }
             o.addProperty("x", slot.x);
             o.addProperty("y", slot.y);
             if (slot.tooltip != null && !slot.tooltip.isEmpty()) {

@@ -148,6 +148,10 @@ public class PinOverlay {
         return h;
     }
 
+    static float scaleOf(PinnedRecipe pin) {
+        return Math.max(0.4f, Math.min(3.0f, pin.scale));
+    }
+
     private boolean hasCategoryIcon(PinnedRecipe pin) {
         var category = CozyPinsRuntime.categoryFor(pin.categoryUid);
         return category != null && category.getIcon() != null;
@@ -156,29 +160,53 @@ public class PinOverlay {
     // Single-row card: [category icon] inputs -> outputs [x]. Decorations
     // live inside the row (the icon fits the slot-row height), so the card
     // stays one clean rectangle with no tabs, strips or protrusions.
-    private int cardWidth(PinnedRecipe pin) {
+    private int baseCardWidth(PinnedRecipe pin) {
         int leftExtra = hasCategoryIcon(pin) ? ICON_W + GAP : 0;
         return PAD + leftExtra + groupW(pin.inputs) + GAP + ARROW_W + GAP
                 + groupW(pin.outputs) + GAP + CLOSE_COL_W + PAD;
     }
 
-    private int closeColumnX(PinnedRecipe pin, int x) {
+    private int cardWidth(PinnedRecipe pin) {
+        return Math.max(1, Math.round(baseCardWidth(pin) * scaleOf(pin)));
+    }
+
+    private int closeColumnOffset(PinnedRecipe pin) {
         int leftExtra = hasCategoryIcon(pin) ? ICON_W + GAP : 0;
-        return x + PAD + leftExtra + groupW(pin.inputs) + GAP + ARROW_W + GAP
+        return PAD + leftExtra + groupW(pin.inputs) + GAP + ARROW_W + GAP
                 + groupW(pin.outputs) + GAP;
     }
-    private int cardHeight(PinnedRecipe pin) {
+
+    private int closeColumnX(PinnedRecipe pin, int x) {
+        return x + Math.round(closeColumnOffset(pin) * scaleOf(pin));
+    }
+
+    private int baseCardHeight(PinnedRecipe pin) {
         int contentH = Math.max(groupH(pin.inputs), groupH(pin.outputs));
         return PAD + contentH + PAD;
     }
 
+    private int cardHeight(PinnedRecipe pin) {
+        return Math.max(1, Math.round(baseCardHeight(pin) * scaleOf(pin)));
+    }
+
     private void drawCard(PoseStack pose, PinnedRecipe pin, int mouseX, int mouseY) {
         Minecraft mc = Minecraft.getInstance();
-        int w = cardWidth(pin);
-        int h = cardHeight(pin);
-        int x = pin.x;
-        int y = pin.y;
+        // Zoom: everything below draws in unscaled local coordinates under
+        // a scaled pose; mouse hit-tests use the inverse-mapped local mouse.
+        // Item icons ignore the event pose (they render through the GL
+        // modelview stack), so drawSlots re-applies this same transform
+        // there.
+        float s = scaleOf(pin);
+        int w = baseCardWidth(pin);
+        int h = baseCardHeight(pin);
+        int x = 0;
+        int y = 0;
+        int lx = (int) Math.floor((mouseX - pin.x) / s);
+        int ly = (int) Math.floor((mouseY - pin.y) / s);
 
+        pose.pushPose();
+        pose.translate(pin.x, pin.y, 0);
+        pose.scale(s, s, 1f);
         RenderSystem.disableDepthTest();
         GuiComponent.fill(pose, x, y, x + w, y + h, 0xFF1E1E1E);
         GuiComponent.fill(pose, x, y, x + w, y + 1, 0xFF777777);
@@ -212,31 +240,32 @@ public class PinOverlay {
             pose.scale(scale, scale, 1f);
             icon.draw(pose, 0, 0);
             pose.popPose();
-            if (mouseX >= ix - 2 && mouseX < ix + ICON_W + 2
-                    && mouseY >= iy - 2 && mouseY < iy + ICON_W + 2) {
+            if (lx >= ix - 2 && lx < ix + ICON_W + 2
+                    && ly >= iy - 2 && ly < iy + ICON_W + 2) {
                 categoryHoverPin = pin;
-                categoryHoverCx = ix + ICON_W / 2;
+                categoryHoverCx = pin.x + Math.round((ix + ICON_W / 2) * s);
             }
             cursorX += ICON_W + GAP;
         }
 
-        drawSlots(pose, mc, pin.inputs, cursorX, contentY + (contentH - inH) / 2, mouseX, mouseY);
+        drawSlots(pose, mc, pin, pin.inputs, cursorX, contentY + (contentH - inH) / 2, lx, ly);
         cursorX += inW + GAP;
 
         drawArrow(pose, cursorX, rowCy);
         cursorX += ARROW_W + GAP;
 
-        drawSlots(pose, mc, pin.outputs, cursorX, contentY + (contentH - outH) / 2, mouseX, mouseY);
+        drawSlots(pose, mc, pin, pin.outputs, cursorX, contentY + (contentH - outH) / 2, lx, ly);
         cursorX += outW + GAP;
 
         // Plain close glyph at the right end of the row: no box, no tab.
-        boolean closeHover = mouseX >= cursorX - 2 && mouseX < cursorX + CLOSE_COL_W + 2
-                && mouseY >= contentY && mouseY < contentY + contentH;
+        boolean closeHover = lx >= cursorX - 2 && lx < cursorX + CLOSE_COL_W + 2
+                && ly >= rowCy - 10 && ly < rowCy + 10;
         pose.pushPose();
         pose.translate(cursorX + CLOSE_COL_W / 2f, rowCy, 0);
         pose.scale(1.4f, 1.4f, 1f);
         mc.font.drawShadow(pose, "x", -mc.font.width("x") / 2f, -4.5f,
                 closeHover ? 0xFFFF5555 : 0xFFAAAAAA);
+        pose.popPose();
         pose.popPose();
     }
 
@@ -271,22 +300,57 @@ public class PinOverlay {
         }
     }
 
-    private void drawSlots(PoseStack pose, Minecraft mc, List<PinnedRecipe.Slot> slots, int gx, int gy, int mouseX, int mouseY) {
+    private void drawSlots(PoseStack pose, Minecraft mc, PinnedRecipe pin, List<PinnedRecipe.Slot> slots, int gx, int gy, int mouseX, int mouseY) {
         for (PinnedRecipe.Slot slot : slots) {
             int cx = gx + slot.x;
             int cy = gy + slot.y;
-            ItemStack stack = slot.stack;
             RenderSystem.disableDepthTest();
             GuiComponent.fill(pose, cx, cy, cx + SLOT, cy + SLOT, 0xFF8B8B8B);
             GuiComponent.fill(pose, cx + 1, cy + 1, cx + SLOT - 1, cy + SLOT - 1, 0xFF373737);
-            mc.getItemRenderer().renderGuiItem(stack, cx + 1, cy + 1);
-            mc.getItemRenderer().renderGuiItemDecorations(mc.font, stack, cx + 1, cy + 1);
+            if (slot.isFluid()) {
+                int tint = net.minecraftforge.client.extensions.common.IClientFluidTypeExtensions
+                        .of(slot.fluid.getFluid()).getTintColor(slot.fluid);
+                GuiComponent.fill(pose, cx + 1, cy + 1, cx + SLOT - 1, cy + SLOT - 1, tint | 0xFF000000);
+            } else {
+                // Item icons ignore the event pose and render through the GL
+                // modelview stack: apply the card's zoom there too, in local
+                // coordinates, then restore.
+                float s = scaleOf(pin);
+                var mv = RenderSystem.getModelViewStack();
+                mv.pushPose();
+                mv.translate(pin.x, pin.y, 0);
+                mv.scale(s, s, 1f);
+                RenderSystem.applyModelViewMatrix();
+                mc.getItemRenderer().renderGuiItem(slot.stack, cx + 1, cy + 1);
+                mc.getItemRenderer().renderGuiItemDecorations(mc.font, slot.stack, cx + 1, cy + 1);
+                mv.popPose();
+                RenderSystem.applyModelViewMatrix();
+            }
             if (mouseX >= cx && mouseX < cx + SLOT && mouseY >= cy && mouseY < cy + SLOT) {
-                hoveredStack = stack;
+                // EMPTY sentinel for fluids: tooltip shows, R/U stays item-only.
+                hoveredStack = slot.isFluid() ? ItemStack.EMPTY : slot.stack;
                 hoveredSlot = slot;
                 GuiComponent.fill(pose, cx, cy, cx + SLOT, cy + SLOT, 0x40FFFFFF);
             }
         }
+        // Amount labels last (on top of hover wash), inside the fluid cell
+        // at its bottom edge, scaled down so e.g. "437mB" fits the 18px slot.
+        for (PinnedRecipe.Slot slot : slots) {
+            if (!slot.isFluid()) continue;
+            String amt = formatFluidAmount(slot.fluid.getAmount());
+            int tw = mc.font.width(amt);
+            RenderSystem.disableDepthTest();
+            pose.pushPose();
+            pose.translate(gx + slot.x + SLOT / 2f, gy + slot.y + SLOT - 1f, 0);
+            pose.scale(0.7f, 0.7f, 1f);
+            mc.font.drawShadow(pose, amt, -tw / 2f, -9f, 0xFFFFFFFF);
+            pose.popPose();
+        }
+    }
+
+    private static String formatFluidAmount(int amount) {
+        if (amount >= 1000 && amount % 1000 == 0) return (amount / 1000) + "B";
+        return amount + "mB";
     }
 
     private void drawTooltip(PoseStack pose, com.eastrane.cozypins.pin.PinnedRecipe.Slot slot, int mouseX, int mouseY) {
@@ -298,10 +362,16 @@ public class PinOverlay {
         // stored tooltip fall back to the plain stack tooltip.
         java.util.List<net.minecraft.network.chat.Component> rawLines = slot.tooltip;
         if (rawLines == null || rawLines.isEmpty()) {
-            var flag = mc.options.advancedItemTooltips
-                    ? net.minecraft.world.item.TooltipFlag.Default.ADVANCED
-                    : net.minecraft.world.item.TooltipFlag.Default.NORMAL;
-            rawLines = slot.stack.getTooltipLines(mc.player, flag);
+            if (slot.isFluid()) {
+                rawLines = java.util.List.of(
+                        slot.fluid.getDisplayName(),
+                        net.minecraft.network.chat.Component.literal(slot.fluid.getAmount() + " mB"));
+            } else {
+                var flag = mc.options.advancedItemTooltips
+                        ? net.minecraft.world.item.TooltipFlag.Default.ADVANCED
+                        : net.minecraft.world.item.TooltipFlag.Default.NORMAL;
+                rawLines = slot.stack.getTooltipLines(mc.player, flag);
+            }
         }
         if (rawLines.isEmpty()) return;
         // Wrap long lines like a normal tooltip does -- raw tooltip lines
@@ -422,8 +492,10 @@ public class PinOverlay {
             int h = cardHeight(pin);
             // close glyph column at the right end of the row
             int ccx = closeColumnX(pin, pin.x);
+            int cy = pin.y + h / 2;
+            int half = Math.max(8, Math.round(10 * scaleOf(pin)));
             if (mx >= ccx - 2 && mx < ccx + CLOSE_COL_W + 2
-                    && my >= pin.y && my < pin.y + h) {
+                    && my >= cy - half && my < cy + half) {
                 pins.remove(i);
                 PinStore.save();
                 return true;
@@ -452,6 +524,33 @@ public class PinOverlay {
             dragging = null;
             PinStore.save();
             event.setCanceled(true);
+        }
+    }
+
+    // ---------- scroll to zoom (per pin, persisted) ----------
+
+    @SubscribeEvent
+    public void onMouseScrolled(ScreenEvent.MouseScrolled.Pre event) {
+        Screen screen = event.getScreen();
+        if (!(screen instanceof AbstractContainerScreen || RecipeCapture.isJeiRecipesScreen(screen))) return;
+        int mx = (int) event.getMouseX();
+        int my = (int) event.getMouseY();
+        List<PinnedRecipe> pins = PinStore.pins();
+        for (int i = pins.size() - 1; i >= 0; i--) {
+            PinnedRecipe pin = pins.get(i);
+            int w = cardWidth(pin);
+            int h = cardHeight(pin);
+            if (mx >= pin.x && mx < pin.x + w && my >= pin.y && my < pin.y + h) {
+                float ns = scaleOf(pin) + (float) (event.getScrollDelta() * 0.1);
+                ns = Math.max(0.4f, Math.min(3.0f, ns));
+                ns = Math.round(ns * 100f) / 100f;
+                if (ns != scaleOf(pin)) {
+                    pin.scale = ns;
+                    PinStore.save();
+                }
+                event.setCanceled(true);
+                return;
+            }
         }
     }
 

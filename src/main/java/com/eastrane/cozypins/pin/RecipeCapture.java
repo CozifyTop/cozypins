@@ -8,6 +8,7 @@ import mezz.jei.api.recipe.RecipeIngredientRole;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -82,12 +83,23 @@ public final class RecipeCapture {
                 if (displayed.isEmpty() || displayed.get().isEmpty()) {
                     displayed = slot.getItemStacks().findFirst();
                 }
-                if (displayed.isEmpty() || displayed.get().isEmpty()) continue;
-                ItemStack stack = displayed.get().copy();
-                boolean output = slot.getRole() == RecipeIngredientRole.OUTPUT;
-                if (!output) {
-                    stack.setCount(1);
+                ItemStack stack = null;
+                FluidStack fluid = null;
+                if (displayed.isPresent() && !displayed.get().isEmpty()) {
+                    stack = displayed.get().copy();
+                } else {
+                    // Fluid slot: JEI's displayed ingredient wraps a Forge
+                    // FluidStack (Create tanks, mixing basins, ...).
+                    try {
+                        var ing = slot.getDisplayedIngredient();
+                        if (ing.isPresent() && ing.get().getIngredient() instanceof FluidStack fs && !fs.isEmpty()) {
+                            fluid = fs.copy();
+                        }
+                    } catch (Exception ignored) {
+                    }
                 }
+                if (stack == null && fluid == null) continue;
+                boolean output = slot.getRole() == RecipeIngredientRole.OUTPUT;
                 int sx;
                 int sy;
                 Rect2i rect = slotRect(slot);
@@ -99,7 +111,9 @@ public final class RecipeCapture {
                     sx = (idx % 3) * 18;
                     sy = (idx / 3) * 18;
                 }
-                PinnedRecipe.Slot pinSlot = new PinnedRecipe.Slot(stack, sx, sy);
+                PinnedRecipe.Slot pinSlot = fluid != null
+                        ? new PinnedRecipe.Slot(fluid, sx, sy)
+                        : new PinnedRecipe.Slot(stack, sx, sy);
                 // JEI's own slot tooltip: stack lines plus slot-specific
                 // extras (chance %, recipe id under advanced tooltips, ...).
                 if (slot instanceof IRecipeSlotDrawable drawable) {
@@ -124,8 +138,11 @@ public final class RecipeCapture {
         }
         normalize(pin.inputs);
         normalize(pin.outputs);
-        if (!pin.outputs.isEmpty()) {
-            pin.title = pin.outputs.get(0).stack.getHoverName().getString();
+        for (PinnedRecipe.Slot s : pin.outputs) {
+            if (s.stack != null) {
+                pin.title = s.stack.getHoverName().getString();
+                break;
+            }
         }
         try {
             pin.categoryUid = captured.layout.getRecipeCategory().getRecipeType().getUid().toString();
