@@ -1,0 +1,478 @@
+package com.eastrane.cozypins.client;
+
+import com.eastrane.cozypins.pin.PinStore;
+import com.eastrane.cozypins.pin.PinnedRecipe;
+import com.eastrane.cozypins.pin.RecipeCapture;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiComponent;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.renderer.Rect2i;
+import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.client.event.ScreenEvent;
+import net.minecraftforge.client.event.InputEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Screens-only overlay: pin buttons inside JEI's recipe screen, pinned cards
+ * inside JEI and container/inventory screens. Nothing renders in the world HUD.
+ */
+public class PinOverlay {
+    private static final int SLOT = 18;
+    private static final int PAD = 4;
+    private static final int GAP = 6;
+    private static final int ARROW_W = 20;
+    private static final int ICON_W = 16;
+    private static final int CLOSE_COL_W = 12;
+
+    // JEI screen scan cache. JEI reuses ONE RecipesGui instance across recipe
+    // navigation, so validate against its live layout list (identity/size/ends).
+    private Screen cachedScreen;
+    private Object cachedListRef;
+    private int cachedListSize = -1;
+    private Object cachedFirst;
+    private Object cachedLast;
+    private List<RecipeCapture.CapturedLayout> cachedLayouts = new ArrayList<>();
+
+    private PinnedRecipe dragging;
+    private int dragOffX;
+    private int dragOffY;
+    private ItemStack hoveredStack;
+    private com.eastrane.cozypins.pin.PinnedRecipe.Slot hoveredSlot;
+
+    // ---------- rendering ----------
+
+    private PinnedRecipe categoryHoverPin;
+    private int categoryHoverCx;
+
+    // LOWEST priority: JEI draws its ingredient list on this same event at
+    // default priority; drawing after it keeps JEI icons from bleeding over cards.
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onDrawScreen(ScreenEvent.Render.Post event) {
+        Screen screen = event.getScreen();
+        if (screen == null) return;
+        PoseStack pose = event.getPoseStack();
+
+        // JEI/vanilla draw item icons at raised Z on their own stacks, so depth
+        // tests let them poke through our fills. Draw with depth test off
+        // (painter's order wins); item code re-enables it, so we re-disable
+        // before each fill batch below.
+        RenderSystem.disableDepthTest();
+        // GUI fills don't overwrite icon depth, and the item renderer
+        // re-enables depth testing internally -- JEI icons drawn underneath
+        // leave stale depth that slices our icons. Clear it; we redraw
+        // everything after JEI anyway (LOWEST priority above).
+        org.lwjgl.opengl.GL11.glClearDepth(1.0);
+        org.lwjgl.opengl.GL11.glClear(org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT);
+        boolean jei = RecipeCapture.isJeiRecipesScreen(screen);
+        if (jei) {
+            drawPinButtons(pose, screen, event.getMouseX(), event.getMouseY());
+        }
+        if (jei || screen instanceof AbstractContainerScreen) {
+            hoveredStack = null;
+            hoveredSlot = null;
+            categoryHoverPin = null;
+            for (PinnedRecipe pin : new ArrayList<>(PinStore.pins())) {
+                drawCard(pose, pin, event.getMouseX(), event.getMouseY());
+            }
+            drawCategoryLabel(pose);
+            if (hoveredStack != null) {
+                drawTooltip(pose, hoveredSlot, event.getMouseX(), event.getMouseY());
+                // Second pass after a fresh depth clear: slot icons drawn
+                // earlier may still resolve over the tooltip through the
+                // shared buffer source at frame end. Painting the tooltip
+                // again, last, wins regardless of pending-batch order.
+                RenderSystem.disableDepthTest();
+                org.lwjgl.opengl.GL11.glClearDepth(1.0);
+                org.lwjgl.opengl.GL11.glClear(org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT);
+                drawTooltip(pose, hoveredSlot, event.getMouseX(), event.getMouseY());
+            }
+        }
+        RenderSystem.enableDepthTest();
+    }
+
+    private List<RecipeCapture.CapturedLayout> scanCached(Screen screen) {
+        List<?> raw = RecipeCapture.layoutsList(screen);
+        int size = raw == null ? -1 : raw.size();
+        Object first = (raw == null || raw.isEmpty()) ? null : raw.get(0);
+        Object last = (raw == null || raw.isEmpty()) ? null : raw.get(raw.size() - 1);
+        if (screen != cachedScreen || raw != cachedListRef || size != cachedListSize
+                || first != cachedFirst || last != cachedLast) {
+            cachedScreen = screen;
+            cachedListRef = raw;
+            cachedListSize = size;
+            cachedFirst = first;
+            cachedLast = last;
+            cachedLayouts = RecipeCapture.scan(screen);
+        }
+        return cachedLayouts;
+    }
+
+    private Rect2i pinButtonRect(Rect2i border) {
+        int w = 26;
+        int h = 11;
+        return new Rect2i(border.getX() + border.getWidth() - w - 2, border.getY() + 2, w, h);
+    }
+
+    private void drawPinButtons(PoseStack pose, Screen screen, int mouseX, int mouseY) {
+        Minecraft mc = Minecraft.getInstance();
+        for (RecipeCapture.CapturedLayout captured : scanCached(screen)) {
+            Rect2i btn = pinButtonRect(captured.borderRect);
+            boolean hover = mouseX >= btn.getX() && mouseX < btn.getX() + btn.getWidth()
+                    && mouseY >= btn.getY() && mouseY < btn.getY() + btn.getHeight();
+            GuiComponent.fill(pose, btn.getX(), btn.getY(), btn.getX() + btn.getWidth(), btn.getY() + btn.getHeight(),
+                    hover ? 0xFF8A8A8A : 0xFF555555);
+            String label = "Pin";
+            int tw = mc.font.width(label);
+            mc.font.drawShadow(pose, label,
+                    btn.getX() + (btn.getWidth() - tw) / 2f,
+                    btn.getY() + 2, 0xFFFFFF);
+        }
+    }
+
+    private int groupW(List<PinnedRecipe.Slot> slots) {
+        int w = SLOT;
+        for (PinnedRecipe.Slot s : slots) w = Math.max(w, s.x + SLOT);
+        return w;
+    }
+
+    private int groupH(List<PinnedRecipe.Slot> slots) {
+        int h = SLOT;
+        for (PinnedRecipe.Slot s : slots) h = Math.max(h, s.y + SLOT);
+        return h;
+    }
+
+    private boolean hasCategoryIcon(PinnedRecipe pin) {
+        var category = CozyPinsRuntime.categoryFor(pin.categoryUid);
+        return category != null && category.getIcon() != null;
+    }
+
+    // Single-row card: [category icon] inputs -> outputs [x]. Decorations
+    // live inside the row (the icon fits the slot-row height), so the card
+    // stays one clean rectangle with no tabs, strips or protrusions.
+    private int cardWidth(PinnedRecipe pin) {
+        int leftExtra = hasCategoryIcon(pin) ? ICON_W + GAP : 0;
+        return PAD + leftExtra + groupW(pin.inputs) + GAP + ARROW_W + GAP
+                + groupW(pin.outputs) + GAP + CLOSE_COL_W + PAD;
+    }
+
+    private int closeColumnX(PinnedRecipe pin, int x) {
+        int leftExtra = hasCategoryIcon(pin) ? ICON_W + GAP : 0;
+        return x + PAD + leftExtra + groupW(pin.inputs) + GAP + ARROW_W + GAP
+                + groupW(pin.outputs) + GAP;
+    }
+    private int cardHeight(PinnedRecipe pin) {
+        int contentH = Math.max(groupH(pin.inputs), groupH(pin.outputs));
+        return PAD + contentH + PAD;
+    }
+
+    private void drawCard(PoseStack pose, PinnedRecipe pin, int mouseX, int mouseY) {
+        Minecraft mc = Minecraft.getInstance();
+        int w = cardWidth(pin);
+        int h = cardHeight(pin);
+        int x = pin.x;
+        int y = pin.y;
+
+        RenderSystem.disableDepthTest();
+        GuiComponent.fill(pose, x, y, x + w, y + h, 0xFF1E1E1E);
+        GuiComponent.fill(pose, x, y, x + w, y + 1, 0xFF777777);
+        GuiComponent.fill(pose, x, y + h - 1, x + w, y + h, 0xFF777777);
+        GuiComponent.fill(pose, x, y, x + 1, y + h, 0xFF777777);
+        GuiComponent.fill(pose, x + w - 1, y, x + w, y + h, 0xFF777777);
+
+        // JEI-style horizontal layout, all in one row inside the card:
+        // [category icon] inputs -> arrow -> outputs [x]. Each group keeps
+        // the exact slot positions it had in the JEI layout.
+        int inW = groupW(pin.inputs);
+        int inH = groupH(pin.inputs);
+        int outW = groupW(pin.outputs);
+        int outH = groupH(pin.outputs);
+        int contentY = y + PAD;
+        int contentH = Math.max(inH, outH);
+        int rowCy = contentY + contentH / 2;
+
+        int cursorX = x + PAD;
+        if (hasCategoryIcon(pin)) {
+            mezz.jei.api.gui.drawable.IDrawable icon = CozyPinsRuntime.categoryFor(pin.categoryUid).getIcon();
+            // Plain icon, no backing box (like machine icons floating in JEI
+            // layouts), normalized to 16x16 and centered in the row.
+            // Hovering it shows the process/category name above the card.
+            int nativeSize = Math.max(16, Math.max(icon.getWidth(), icon.getHeight()));
+            float scale = 16f / nativeSize;
+            int ix = cursorX;
+            int iy = rowCy - 8;
+            pose.pushPose();
+            pose.translate(ix, iy, 0);
+            pose.scale(scale, scale, 1f);
+            icon.draw(pose, 0, 0);
+            pose.popPose();
+            if (mouseX >= ix - 2 && mouseX < ix + ICON_W + 2
+                    && mouseY >= iy - 2 && mouseY < iy + ICON_W + 2) {
+                categoryHoverPin = pin;
+                categoryHoverCx = ix + ICON_W / 2;
+            }
+            cursorX += ICON_W + GAP;
+        }
+
+        drawSlots(pose, mc, pin.inputs, cursorX, contentY + (contentH - inH) / 2, mouseX, mouseY);
+        cursorX += inW + GAP;
+
+        drawArrow(pose, cursorX, rowCy);
+        cursorX += ARROW_W + GAP;
+
+        drawSlots(pose, mc, pin.outputs, cursorX, contentY + (contentH - outH) / 2, mouseX, mouseY);
+        cursorX += outW + GAP;
+
+        // Plain close glyph at the right end of the row: no box, no tab.
+        boolean closeHover = mouseX >= cursorX - 2 && mouseX < cursorX + CLOSE_COL_W + 2
+                && mouseY >= contentY && mouseY < contentY + contentH;
+        pose.pushPose();
+        pose.translate(cursorX + CLOSE_COL_W / 2f, rowCy, 0);
+        pose.scale(1.4f, 1.4f, 1f);
+        mc.font.drawShadow(pose, "x", -mc.font.width("x") / 2f, -4.5f,
+                closeHover ? 0xFFFF5555 : 0xFFAAAAAA);
+        pose.popPose();
+    }
+
+    // Category name, shown only while hovering the category icon.
+    private void drawCategoryLabel(PoseStack pose) {
+        if (categoryHoverPin == null) return;
+        mezz.jei.api.recipe.category.IRecipeCategory<?> category = CozyPinsRuntime.categoryFor(categoryHoverPin.categoryUid);
+        if (category == null) return;
+        Minecraft mc = Minecraft.getInstance();
+        net.minecraft.network.chat.Component title = category.getTitle();
+        int tw = mc.font.width(title);
+        int guiW = mc.getWindow().getGuiScaledWidth();
+        int lx = Math.max(2, Math.min(categoryHoverCx - tw / 2, Math.max(2, guiW - tw - 2)));
+        int ly = categoryHoverPin.y - 14;
+        if (ly < 2) ly = categoryHoverPin.y + cardHeight(categoryHoverPin) + 3;
+        RenderSystem.disableDepthTest();
+        mc.font.drawShadow(pose, title, lx, ly, 0xFFFFFFFF);
+    }
+
+    private void drawArrow(PoseStack pose, int x, int cy) {
+        RenderSystem.disableDepthTest();
+        int color = 0xFFE8E8E8;
+        // Shaft: 4px tall, ending where the head begins.
+        GuiComponent.fill(pose, x, cy - 2, x + 12, cy + 2, color);
+        // Head: right-pointing triangle built from pixel columns using plain
+        // GUI fills (the Tesselator TRIANGLES version silently never showed).
+        int headX = x + 11;
+        int headLen = ARROW_W - 11;
+        for (int i = 0; i < headLen; i++) {
+            int half = (int) Math.round(6.0 * (headLen - 1 - i) / (headLen - 1));
+            GuiComponent.fill(pose, headX + i, cy - half, headX + i + 1, cy + half + 1, color);
+        }
+    }
+
+    private void drawSlots(PoseStack pose, Minecraft mc, List<PinnedRecipe.Slot> slots, int gx, int gy, int mouseX, int mouseY) {
+        for (PinnedRecipe.Slot slot : slots) {
+            int cx = gx + slot.x;
+            int cy = gy + slot.y;
+            ItemStack stack = slot.stack;
+            RenderSystem.disableDepthTest();
+            GuiComponent.fill(pose, cx, cy, cx + SLOT, cy + SLOT, 0xFF8B8B8B);
+            GuiComponent.fill(pose, cx + 1, cy + 1, cx + SLOT - 1, cy + SLOT - 1, 0xFF373737);
+            mc.getItemRenderer().renderGuiItem(stack, cx + 1, cy + 1);
+            mc.getItemRenderer().renderGuiItemDecorations(mc.font, stack, cx + 1, cy + 1);
+            if (mouseX >= cx && mouseX < cx + SLOT && mouseY >= cy && mouseY < cy + SLOT) {
+                hoveredStack = stack;
+                hoveredSlot = slot;
+                GuiComponent.fill(pose, cx, cy, cx + SLOT, cy + SLOT, 0x40FFFFFF);
+            }
+        }
+    }
+
+    private void drawTooltip(PoseStack pose, com.eastrane.cozypins.pin.PinnedRecipe.Slot slot, int mouseX, int mouseY) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.font == null || slot == null) return;
+        // Prefer the exact tooltip JEI assembled for this slot at capture
+        // time (item lines plus slot extras like Create's chance % and,
+        // under advanced tooltips, the recipe id). Older pins without a
+        // stored tooltip fall back to the plain stack tooltip.
+        java.util.List<net.minecraft.network.chat.Component> rawLines = slot.tooltip;
+        if (rawLines == null || rawLines.isEmpty()) {
+            var flag = mc.options.advancedItemTooltips
+                    ? net.minecraft.world.item.TooltipFlag.Default.ADVANCED
+                    : net.minecraft.world.item.TooltipFlag.Default.NORMAL;
+            rawLines = slot.stack.getTooltipLines(mc.player, flag);
+        }
+        if (rawLines.isEmpty()) return;
+        // Wrap long lines like a normal tooltip does -- raw tooltip lines
+        // for lore-heavy items would otherwise stretch the box off-screen.
+        java.util.List<net.minecraft.util.FormattedCharSequence> lines = new java.util.ArrayList<>();
+        for (var line : rawLines) {
+            var pieces = mc.font.split(line, 165);
+            if (pieces.isEmpty()) {
+                lines.add(net.minecraft.util.FormattedCharSequence.EMPTY);
+            } else {
+                lines.addAll(pieces);
+            }
+        }
+        int w = 0;
+        for (var seq : lines) {
+            w = Math.max(w, mc.font.width(seq));
+        }
+        w += 8;
+        int h = lines.size() * 10 + 6;
+        // Vanilla tooltip padding: text inset 4px from the outer border on
+        // top/left/right/bottom (border is the outer 1px).
+        int textX = 4;
+        int textY = 4;
+        int x = mouseX + 12;
+        int y = mouseY - 12;
+        if (mc.screen != null) {
+            if (x + w > mc.screen.width) x = mouseX - 12 - w;
+            if (y + h > mc.screen.height) y = mc.screen.height - h - 6;
+            y = Math.max(0, y);
+            x = Math.max(0, x);
+        }
+        // vanilla tooltip frame: 1px gradient border (bright #5000FF at
+        // top-left fading to #2800FF at bottom-right) over a near-black
+        // fill. Opaque fill (not vanilla's 0xF0100010) so bright icons
+        // behind the box do not bleed through.
+        RenderSystem.disableDepthTest();
+        GuiComponent.fill(pose, x + 1, y + 1, x + w - 1, y + h - 1, 0xFF100010);
+        fillGradient(pose, x + 1, y, x + w - 1, y + 1, 0xFF5000FF, 0xFF2800FF);
+        fillGradient(pose, x + 1, y + h - 1, x + w - 1, y + h, 0xFF2800FF, 0xFF5000FF);
+        fillGradient(pose, x, y + 1, x + 1, y + h - 1, 0xFF5000FF, 0xFF2800FF);
+        fillGradient(pose, x + w - 1, y + 1, x + w, y + h - 1, 0xFF2800FF, 0xFF5000FF);
+        // Draw text through an immediate buffer source and flush it now:
+        // font.drawShadow batches into the shared BufferSource, which only
+        // flushes at frame end -- after depth test is restored -- leaving
+        // our slot icons resolving over the tooltip as black silhouettes.
+        var immediate = net.minecraft.client.renderer.MultiBufferSource.immediate(
+                com.mojang.blaze3d.vertex.Tesselator.getInstance().getBuilder());
+        for (int i = 0; i < lines.size(); i++) {
+            mc.font.drawInBatch(lines.get(i), x + textX, y + textY + i * 10, 0xFFFFFFFF,
+                    true, pose.last().pose(), immediate,
+                    false, 0, 15728880);
+        }
+        immediate.endBatch();
+    }
+
+    // Vertical gradient quad, same construction as GuiComponent's
+    // (protected) fillGradient: top edge color1, bottom edge color2.
+    private static void fillGradient(PoseStack pose, int x1, int y1, int x2, int y2, int c1, int c2) {
+        var m = pose.last().pose();
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShader(net.minecraft.client.renderer.GameRenderer::getPositionColorShader);
+        var bb = com.mojang.blaze3d.vertex.Tesselator.getInstance().getBuilder();
+        bb.begin(com.mojang.blaze3d.vertex.VertexFormat.Mode.QUADS,
+                com.mojang.blaze3d.vertex.DefaultVertexFormat.POSITION_COLOR);
+        bb.vertex(m, x2, y1, 0).color(c1);
+        bb.vertex(m, x1, y1, 0).color(c1);
+        bb.vertex(m, x1, y2, 0).color(c2);
+        bb.vertex(m, x2, y2, 0).color(c2);
+        com.mojang.blaze3d.vertex.Tesselator.getInstance().end();
+        RenderSystem.enableDepthTest();
+        RenderSystem.disableBlend();
+    }
+
+    // ---------- mouse ----------
+
+    @SubscribeEvent
+    public void onMousePressed(ScreenEvent.MouseButtonPressed.Pre event) {
+        if (event.getButton() != 0) return;
+        Screen screen = event.getScreen();
+        int mx = (int) event.getMouseX();
+        int my = (int) event.getMouseY();
+
+        if (RecipeCapture.isJeiRecipesScreen(screen)) {
+            // Fresh scan on click: navigation may have just changed the layouts.
+            List<RecipeCapture.CapturedLayout> layouts = RecipeCapture.scan(screen);
+            for (RecipeCapture.CapturedLayout captured : layouts) {
+                Rect2i btn = pinButtonRect(captured.borderRect);
+                if (mx >= btn.getX() && mx < btn.getX() + btn.getWidth()
+                        && my >= btn.getY() && my < btn.getY() + btn.getHeight()) {
+                    int offset = (PinStore.pins().size() % 6) * 14;
+                    PinnedRecipe pin = RecipeCapture.toPin(captured, 10 + offset, 60 + offset);
+                    if (!pin.inputs.isEmpty() || !pin.outputs.isEmpty()) {
+                        if (!PinStore.pins().contains(pin)) {
+                            PinStore.pins().add(pin);
+                            PinStore.save();
+                        }
+                    }
+                    event.setCanceled(true);
+                    return;
+                }
+            }
+            // fall through: cards are visible in JEI screens too
+        }
+
+        if (screen instanceof AbstractContainerScreen || RecipeCapture.isJeiRecipesScreen(screen)) {
+            if (tryCardPress(mx, my)) {
+                event.setCanceled(true);
+            }
+        }
+    }
+
+    private boolean tryCardPress(int mx, int my) {
+        List<PinnedRecipe> pins = PinStore.pins();
+        for (int i = pins.size() - 1; i >= 0; i--) {
+            PinnedRecipe pin = pins.get(i);
+            int w = cardWidth(pin);
+            int h = cardHeight(pin);
+            // close glyph column at the right end of the row
+            int ccx = closeColumnX(pin, pin.x);
+            if (mx >= ccx - 2 && mx < ccx + CLOSE_COL_W + 2
+                    && my >= pin.y && my < pin.y + h) {
+                pins.remove(i);
+                PinStore.save();
+                return true;
+            }
+            if (mx >= pin.x && mx < pin.x + w && my >= pin.y && my < pin.y + h) {
+                dragging = pin;
+                dragOffX = mx - pin.x;
+                dragOffY = my - pin.y;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @SubscribeEvent
+    public void onMouseDragged(ScreenEvent.MouseDragged.Pre event) {
+        if (dragging == null) return;
+        dragging.x = (int) event.getMouseX() - dragOffX;
+        dragging.y = (int) event.getMouseY() - dragOffY;
+        event.setCanceled(true);
+    }
+
+    @SubscribeEvent
+    public void onMouseReleased(ScreenEvent.MouseButtonReleased.Pre event) {
+        if (dragging != null && event.getButton() == 0) {
+            dragging = null;
+            PinStore.save();
+            event.setCanceled(true);
+        }
+    }
+
+    // ---------- R/U hotkeys (JEI's own keybinds) ----------
+
+    @SubscribeEvent
+    public void onKey(InputEvent.Key event) {
+        if (event.getAction() != 1) return;
+        Minecraft mc = Minecraft.getInstance();
+        boolean container = mc.screen instanceof AbstractContainerScreen;
+        boolean jeiScreen = RecipeCapture.isJeiRecipesScreen(mc.screen);
+        if ((!container && !jeiScreen) || mc.player == null) return;
+        if (hoveredStack == null || hoveredStack.isEmpty()) return;
+        int key = event.getKey();
+        int scan = event.getScanCode();
+        if (CozyPinsRuntime.matchesShowRecipe(key, scan)) {
+            CozyPinsRuntime.showRecipes(hoveredStack);
+            event.setCanceled(true);
+        } else if (CozyPinsRuntime.matchesShowUses(key, scan)) {
+            CozyPinsRuntime.showUses(hoveredStack);
+            event.setCanceled(true);
+        }
+    }
+}
