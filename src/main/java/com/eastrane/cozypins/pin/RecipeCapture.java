@@ -148,6 +148,13 @@ public final class RecipeCapture {
             pin.categoryUid = captured.layout.getRecipeCategory().getRecipeType().getUid().toString();
         } catch (Exception ignored) {
         }
+        try {
+            Object recipe = captured.layout.getRecipe();
+            if (recipe instanceof net.minecraft.world.item.crafting.Recipe r) {
+                pin.recipeId = r.getId().toString();
+            }
+        } catch (Exception ignored) {
+        }
         return pin;
     }
 

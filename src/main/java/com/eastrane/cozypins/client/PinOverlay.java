@@ -40,6 +40,10 @@ public class PinOverlay {
     private Object cachedLast;
     private List<RecipeCapture.CapturedLayout> cachedLayouts = new ArrayList<>();
 
+    // Last container screen seen; used to return there after a transfer
+    // clicked from JEI's recipe screen (menu stays alive underneath JEI).
+    private AbstractContainerScreen<?> lastContainerScreen;
+
     private PinnedRecipe dragging;
     private int dragOffX;
     private int dragOffY;
@@ -70,6 +74,9 @@ public class PinOverlay {
         // everything after JEI anyway (LOWEST priority above).
         org.lwjgl.opengl.GL11.glClearDepth(1.0);
         org.lwjgl.opengl.GL11.glClear(org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT);
+        if (screen instanceof AbstractContainerScreen<?> acs) {
+            lastContainerScreen = acs;
+        }
         boolean jei = RecipeCapture.isJeiRecipesScreen(screen);
         if (jei) {
             drawPinButtons(pose, screen, event.getMouseX(), event.getMouseY());
@@ -251,7 +258,11 @@ public class PinOverlay {
         drawSlots(pose, mc, pin, pin.inputs, cursorX, contentY + (contentH - inH) / 2, lx, ly);
         cursorX += inW + GAP;
 
-        drawArrow(pose, cursorX, rowCy);
+        boolean transferable = canTransferPin(pin);
+        drawArrow(pose, cursorX, transferable ? rowCy - 4 : rowCy);
+        if (transferable) {
+            drawTransferButton(pose, mc, cursorX, rowCy, lx, ly);
+        }
         cursorX += ARROW_W + GAP;
 
         drawSlots(pose, mc, pin, pin.outputs, cursorX, contentY + (contentH - outH) / 2, lx, ly);
@@ -283,6 +294,44 @@ public class PinOverlay {
         if (ly < 2) ly = categoryHoverPin.y + cardHeight(categoryHoverPin) + 3;
         RenderSystem.disableDepthTest();
         mc.font.drawShadow(pose, title, lx, ly, 0xFFFFFFFF);
+    }
+
+    private boolean canTransferPin(PinnedRecipe pin) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return false;
+        // Use the live container menu, not the screen's: JEI's recipe screen
+        // keeps the crafting table menu alive underneath when you dive in
+        // from it, and JEI's own transfer button works in that state too.
+        return CozyPinsRuntime.canTransfer(pin, mc.player.containerMenu);
+    }
+
+    // "+" autofill button under the arrow (JEI transfer), local coords.
+    // Transfer button local rect: x = arrowX - 2, y = rowCy + 2, w = ARROW_W + 4, h = 10.
+    private void drawTransferButton(PoseStack pose, Minecraft mc, int arrowX, int rowCy, int lx, int ly) {
+        int bx = arrowX - 2;
+        int by = rowCy + 2;
+        int bw = ARROW_W + 4;
+        int bh = 10;
+        boolean hover = lx >= bx && lx < bx + bw && ly >= by && ly < by + bh;
+        RenderSystem.disableDepthTest();
+        GuiComponent.fill(pose, bx, by, bx + bw, by + bh, hover ? 0xFF8A8A8A : 0xFF555555);
+        String label = "+";
+        mc.font.drawShadow(pose, label, bx + (bw - mc.font.width(label)) / 2f, by + 1, 0xFFFFFF);
+    }
+
+    /** Screen-space rect of the transfer button, or null when not transferable here. */
+    private Rect2i transferButtonRect(PinnedRecipe pin) {
+        if (!canTransferPin(pin)) return null;
+        float s = scaleOf(pin);
+        int leftExtra = hasCategoryIcon(pin) ? ICON_W + GAP : 0;
+        int arrowLocalX = PAD + leftExtra + groupW(pin.inputs) + GAP;
+        int contentH = Math.max(groupH(pin.inputs), groupH(pin.outputs));
+        int rowCy = PAD + contentH / 2;
+        return new Rect2i(
+                pin.x + Math.round((arrowLocalX - 2) * s),
+                pin.y + Math.round((rowCy + 2) * s),
+                Math.max(1, Math.round((ARROW_W + 4) * s)),
+                Math.max(1, Math.round(10 * s)));
     }
 
     private void drawArrow(PoseStack pose, int x, int cy) {
@@ -498,6 +547,22 @@ public class PinOverlay {
                     && my >= cy - half && my < cy + half) {
                 pins.remove(i);
                 PinStore.save();
+                return true;
+            }
+            Rect2i tbtn = transferButtonRect(pin);
+            if (tbtn != null && mx >= tbtn.getX() && mx < tbtn.getX() + tbtn.getWidth()
+                    && my >= tbtn.getY() && my < tbtn.getY() + tbtn.getHeight()) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.player != null) {
+                    boolean ok = CozyPinsRuntime.doTransfer(pin, mc.player.containerMenu, mc.player);
+                    // Mirror JEI's own button: after a successful transfer from
+                    // the recipe screen, jump back to the container screen.
+                    if (ok && RecipeCapture.isJeiRecipesScreen(mc.screen)
+                            && lastContainerScreen != null
+                            && lastContainerScreen.getMenu() == mc.player.containerMenu) {
+                        mc.setScreen(lastContainerScreen);
+                    }
+                }
                 return true;
             }
             if (mx >= pin.x && mx < pin.x + w && my >= pin.y && my < pin.y + h) {

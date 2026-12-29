@@ -59,6 +59,9 @@ public final class PinStore {
                 if (o.has("scale") && !o.get("scale").isJsonNull()) {
                     pin.scale = Math.max(0.4f, Math.min(3.0f, o.get("scale").getAsFloat()));
                 }
+                if (o.has("recipeId") && !o.get("recipeId").isJsonNull()) {
+                    pin.recipeId = o.get("recipeId").getAsString();
+                }
                 readSlots(o, "inputs", pin.inputs);
                 readSlots(o, "outputs", pin.outputs);
                 PINS.add(pin);
@@ -78,6 +81,7 @@ public final class PinStore {
                 o.addProperty("y", pin.y);
                 if (pin.categoryUid != null) o.addProperty("category", pin.categoryUid);
                 if (Math.abs(pin.scale - 1.0f) > 0.001f) o.addProperty("scale", Math.round(pin.scale * 100f) / 100f);
+                if (pin.recipeId != null) o.addProperty("recipeId", pin.recipeId);
                 o.add("inputs", writeSlots(pin.inputs));
                 o.add("outputs", writeSlots(pin.outputs));
                 arr.add(o);

@@ -12,6 +12,9 @@ import java.util.Objects;
 public class PinnedRecipe {
     public String title;
     public String categoryUid;
+    /** Vanilla recipe id (e.g. minecraft:oak_planks) for JEI transfer,
+     *  or null for recipes JEI exposes without a registry id. */
+    public String recipeId;
     public int x;
     public int y;
     /** Per-pin zoom (scroll over the card), 1.0 = native size. */
