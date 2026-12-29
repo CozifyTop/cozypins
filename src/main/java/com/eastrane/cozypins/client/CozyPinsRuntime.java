@@ -121,7 +121,8 @@ public final class CozyPinsRuntime {
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static boolean doTransfer(com.eastrane.cozypins.pin.PinnedRecipe pin,
                                      net.minecraft.world.inventory.AbstractContainerMenu menu,
-                                     net.minecraft.world.entity.player.Player player) {
+                                     net.minecraft.world.entity.player.Player player,
+                                     boolean maxTransfer) {
         var target = findTarget(pin, menu);
         if (target == null || player == null) return false;
         try {
@@ -138,7 +139,7 @@ public final class CozyPinsRuntime {
             }
             var layout = runtime.getRecipeManager().createRecipeLayoutDrawable(target.category, target.recipe, focus);
             if (layout == null) return false;
-            var error = target.handler.transferRecipe(menu, target.recipe, layout.getRecipeSlotsView(), player, false, true);
+            var error = target.handler.transferRecipe(menu, target.recipe, layout.getRecipeSlotsView(), player, maxTransfer, true);
             if (error != null) {
                 return false;
             }

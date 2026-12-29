@@ -499,7 +499,8 @@ public class PinOverlay {
 
     @SubscribeEvent
     public void onMousePressed(ScreenEvent.MouseButtonPressed.Pre event) {
-        if (event.getButton() != 0) return;
+        int button = event.getButton();
+        if (button != 0 && button != 1) return;
         Screen screen = event.getScreen();
         int mx = (int) event.getMouseX();
         int my = (int) event.getMouseY();
@@ -509,7 +510,7 @@ public class PinOverlay {
             List<RecipeCapture.CapturedLayout> layouts = RecipeCapture.scan(screen);
             for (RecipeCapture.CapturedLayout captured : layouts) {
                 Rect2i btn = pinButtonRect(captured.borderRect);
-                if (mx >= btn.getX() && mx < btn.getX() + btn.getWidth()
+                if (button == 0 && mx >= btn.getX() && mx < btn.getX() + btn.getWidth()
                         && my >= btn.getY() && my < btn.getY() + btn.getHeight()) {
                     int offset = (PinStore.pins().size() % 6) * 14;
                     PinnedRecipe pin = RecipeCapture.toPin(captured, 10 + offset, 60 + offset);
@@ -527,13 +528,40 @@ public class PinOverlay {
         }
 
         if (screen instanceof AbstractContainerScreen || RecipeCapture.isJeiRecipesScreen(screen)) {
-            if (tryCardPress(mx, my)) {
+            if (tryCardPress(mx, my, button)) {
                 event.setCanceled(true);
             }
         }
     }
 
-    private boolean tryCardPress(int mx, int my) {
+    /** Slot under a screen-space point, or null. Mirrors drawCard layout. */
+    private PinnedRecipe.Slot slotAt(PinnedRecipe pin, int mx, int my) {
+        float s = scaleOf(pin);
+        int lx = (int) Math.floor((mx - pin.x) / s);
+        int ly = (int) Math.floor((my - pin.y) / s);
+        int inH = groupH(pin.inputs);
+        int outH = groupH(pin.outputs);
+        int contentH = Math.max(inH, outH);
+        int leftExtra = hasCategoryIcon(pin) ? ICON_W + GAP : 0;
+        int inGx = PAD + leftExtra;
+        int inGy = PAD + (contentH - inH) / 2;
+        PinnedRecipe.Slot hit = slotIn(pin.inputs, inGx, inGy, lx, ly);
+        if (hit != null) return hit;
+        int outGx = PAD + leftExtra + groupW(pin.inputs) + GAP + ARROW_W + GAP;
+        int outGy = PAD + (contentH - outH) / 2;
+        return slotIn(pin.outputs, outGx, outGy, lx, ly);
+    }
+
+    private PinnedRecipe.Slot slotIn(List<PinnedRecipe.Slot> slots, int gx, int gy, int lx, int ly) {
+        for (PinnedRecipe.Slot slot : slots) {
+            int cx = gx + slot.x;
+            int cy = gy + slot.y;
+            if (lx >= cx && lx < cx + SLOT && ly >= cy && ly < cy + SLOT) return slot;
+        }
+        return null;
+    }
+
+    private boolean tryCardPress(int mx, int my, int button) {
         List<PinnedRecipe> pins = PinStore.pins();
         for (int i = pins.size() - 1; i >= 0; i--) {
             PinnedRecipe pin = pins.get(i);
@@ -543,18 +571,18 @@ public class PinOverlay {
             int ccx = closeColumnX(pin, pin.x);
             int cy = pin.y + h / 2;
             int half = Math.max(8, Math.round(10 * scaleOf(pin)));
-            if (mx >= ccx - 2 && mx < ccx + CLOSE_COL_W + 2
+            if (button == 0 && mx >= ccx - 2 && mx < ccx + CLOSE_COL_W + 2
                     && my >= cy - half && my < cy + half) {
                 pins.remove(i);
                 PinStore.save();
                 return true;
             }
             Rect2i tbtn = transferButtonRect(pin);
-            if (tbtn != null && mx >= tbtn.getX() && mx < tbtn.getX() + tbtn.getWidth()
+            if (button == 0 && tbtn != null && mx >= tbtn.getX() && mx < tbtn.getX() + tbtn.getWidth()
                     && my >= tbtn.getY() && my < tbtn.getY() + tbtn.getHeight()) {
                 Minecraft mc = Minecraft.getInstance();
                 if (mc.player != null) {
-                    boolean ok = CozyPinsRuntime.doTransfer(pin, mc.player.containerMenu, mc.player);
+                    boolean ok = CozyPinsRuntime.doTransfer(pin, mc.player.containerMenu, mc.player, Screen.hasShiftDown());
                     // Mirror JEI's own button: after a successful transfer from
                     // the recipe screen, jump back to the container screen.
                     if (ok && RecipeCapture.isJeiRecipesScreen(mc.screen)
@@ -565,7 +593,21 @@ public class PinOverlay {
                 }
                 return true;
             }
-            if (mx >= pin.x && mx < pin.x + w && my >= pin.y && my < pin.y + h) {
+            // Slot press = JEI click analogy: left = recipes (R), right =
+            // uses (U). Fires on press; slot presses never start a drag.
+            // Fluids have no item focus: consume the click, no action.
+            PinnedRecipe.Slot hit = slotAt(pin, mx, my);
+            if (hit != null) {
+                if (!hit.isFluid() && hit.stack != null && !hit.stack.isEmpty()) {
+                    if (button == 0) {
+                        CozyPinsRuntime.showRecipes(hit.stack);
+                    } else {
+                        CozyPinsRuntime.showUses(hit.stack);
+                    }
+                }
+                return true;
+            }
+            if (button == 0 && mx >= pin.x && mx < pin.x + w && my >= pin.y && my < pin.y + h) {
                 dragging = pin;
                 dragOffX = mx - pin.x;
                 dragOffY = my - pin.y;
